@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     debug: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
+    cors_origins: str = "*"
 
     # Google Gemini LLM Settings
     google_api_key: str = ""
@@ -44,6 +45,15 @@ class Settings(BaseSettings):
     # Retrieval Configuration
     retrieval_top_k: int = 4
     similarity_threshold: float = 0.0
+
+    # MongoDB Atlas (Users, Tenants & Sessions)
+    mongodb_uri: str = ""
+    mongodb_db_name: str = "rag_assistant"
+
+    # JWT Authentication
+    jwt_secret_key: str = "dev-insecure-change-me-in-env"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 1440
 
 
 @lru_cache()

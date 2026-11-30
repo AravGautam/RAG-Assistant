@@ -38,7 +38,11 @@ class BaseVectorStore(ABC):
 
     @abstractmethod
     def get_initial_chunks(
-        self, filename: Optional[str] = None, max_chunks: int = 6
+        self,
+        filename: Optional[str] = None,
+        max_chunks: int = 6,
+        tenant_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Tuple[Document, float]]:
         """
         Retrieve introductory/first chunks of a document for summary queries.
@@ -53,30 +57,38 @@ class BaseVectorStore(ABC):
         pass
 
     @abstractmethod
-    def delete_by_source(self, filename: str) -> int:
+    def delete_by_source(
+        self, filename: str, tenant_id: Optional[str] = None
+    ) -> int:
         """
-        Remove all document chunks associated with a specific filename.
-        """
-        pass
-
-    @abstractmethod
-    def clear_all(self) -> int:
-        """
-        Wipe all documents from the vector store.
+        Remove all document chunks associated with a specific filename (and optional tenant).
         """
         pass
 
     @abstractmethod
-    def count(self) -> int:
+    def clear_all(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> int:
         """
-        Return the total number of chunks stored in the vector store.
+        Wipe documents from the vector store (scoped to tenant/session if provided).
         """
         pass
 
     @abstractmethod
-    def list_sources(self) -> List[str]:
+    def count(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> int:
         """
-        List distinct filenames indexed in the vector store.
+        Return the total number of chunks stored in the vector store (optionally scoped).
+        """
+        pass
+
+    @abstractmethod
+    def list_sources(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> List[str]:
+        """
+        List distinct filenames indexed in the vector store (optionally scoped).
         """
         pass
 
