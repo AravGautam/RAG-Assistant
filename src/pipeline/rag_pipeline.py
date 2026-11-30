@@ -50,27 +50,34 @@ class RAGPipeline:
         file_bytes: bytes,
         filename: str,
         clear_existing: bool = False,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Load, clean, chunk, and index a document into the vector store.
-
-        Args:
-            file_bytes: Raw bytes of the document.
-            filename: Name of the uploaded file.
-            clear_existing: If True, wipe previous documents before indexing this one.
-
-        Returns:
-            Dictionary containing document ingestion statistics.
+        Load, clean, chunk, and index a document into the vector store under a tenant/session scope.
         """
-        logger.info("Starting ingestion pipeline for file: '%s' (clear_existing=%s)", filename, clear_existing)
+        logger.info(
+            "Starting ingestion pipeline for file: '%s' (tenant='%s', session='%s', clear_existing=%s)",
+            filename,
+            tenant_id,
+            session_id,
+            clear_existing,
+        )
 
         if clear_existing:
-            self.clear_all()
+            self.clear_all(tenant_id=tenant_id)
 
         # 1. Load document (with multimodal vision & CLIP vector indexing)
         api_key = getattr(self.llm, "api_key", None) or os.getenv("GOOGLE_API_KEY")
         raw_docs = DocumentLoader.load_from_bytes(
-            file_bytes, filename, api_key=api_key, vector_store=self.vector_store
+            file_bytes,
+            filename,
+            api_key=api_key,
+            vector_store=self.vector_store,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
         )
 
         # 2. Clean and sanitize text
@@ -83,18 +90,33 @@ class RAGPipeline:
         self.vector_store.add_documents(chunks)
 
         stats["total_pages"] = raw_docs[0].metadata.get("total_pages", len(raw_docs)) if raw_docs else 0
-        logger.info("Finished indexing '%s': %d chunks created", filename, len(chunks))
+        stats["tenant_id"] = tenant_id
+        stats["session_id"] = session_id or ""
+        logger.info("Finished indexing '%s' for tenant '%s': %d chunks created", filename, tenant_id, len(chunks))
         return stats
 
-    def index_file_from_path(self, file_path: str, clear_existing: bool = False) -> Dict[str, Any]:
+    def index_file_from_path(
+        self,
+        file_path: str,
+        clear_existing: bool = False,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Ingest a file directly from a filesystem path.
         """
         with open(file_path, "rb") as f:
             content = f.read()
-        import os
         filename = os.path.basename(file_path)
-        return self.index_document(content, filename, clear_existing=clear_existing)
+        return self.index_document(
+            content,
+            filename,
+            clear_existing=clear_existing,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        )
 
     async def query(
         self,
@@ -102,12 +124,11 @@ class RAGPipeline:
         top_k: Optional[int] = None,
         filter_dict: Optional[Dict[str, Any]] = None,
         chat_history: Optional[List[Dict[str, str]]] = None,
+        tenant_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Execute full RAG generation pipeline asynchronously.
-
-        Returns:
-            Dict containing answer, citations, model name, and grounding status.
+        Execute full RAG generation pipeline asynchronously with tenant isolation.
         """
         if not self.llm:
             raise ValueError("LLM is not initialized. Ensure GOOGLE_API_KEY is configured.")
@@ -117,9 +138,15 @@ class RAGPipeline:
             question, chat_history=chat_history, llm=self.llm
         )
 
-        # 2. Retrieve candidates
+        # 2. Retrieve candidates scoped by tenant (and optional session/filename)
         k_val = top_k or self.top_k
-        raw_candidates = self.retriever.retrieve(clean_query, k=k_val * 2, filter_dict=filter_dict)
+        raw_candidates = self.retriever.retrieve(
+            clean_query,
+            k=k_val * 2,
+            filter_dict=filter_dict,
+            tenant_id=tenant_id,
+            session_id=session_id,
+        )
 
         # 3. Rerank & deduplicate
         ranked_docs = Reranker.rerank(
@@ -163,12 +190,11 @@ class RAGPipeline:
         filter_dict: Optional[Dict[str, Any]] = None,
         chat_history: Optional[List[Dict[str, str]]] = None,
         status_callback: Optional[Callable[[str], None]] = None,
+        tenant_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> Tuple[Any, List[Dict[str, Any]], str]:
         """
-        Synchronously stream RAG tokens for Streamlit st.write_stream().
-
-        Returns:
-            Tuple of (token_iterator, citations, effective_query).
+        Synchronously stream RAG tokens for Streamlit st.write_stream() with tenant isolation.
         """
         if not self.llm:
             raise ValueError("LLM is not initialized. Ensure GOOGLE_API_KEY is configured.")
@@ -185,7 +211,13 @@ class RAGPipeline:
             target_info = f" in '{filter_dict['filename']}'" if (filter_dict and "filename" in filter_dict and filter_dict["filename"]) else ""
             status_callback(f"🔎 Step 2: Searching ChromaDB vector store & BM25 keyword index{target_info}...")
         k_val = top_k or self.top_k
-        raw_candidates = self.retriever.retrieve(effective_query, k=k_val * 2, filter_dict=filter_dict)
+        raw_candidates = self.retriever.retrieve(
+            effective_query,
+            k=k_val * 2,
+            filter_dict=filter_dict,
+            tenant_id=tenant_id,
+            session_id=session_id,
+        )
 
         # 3. Rerank & deduplicate
         if status_callback:
@@ -221,9 +253,11 @@ class RAGPipeline:
         top_k: Optional[int] = None,
         filter_dict: Optional[Dict[str, Any]] = None,
         chat_history: Optional[List[Dict[str, str]]] = None,
-    ) -> Tuple[AsyncIterator[str], List[Dict[str, Any]]]:
+        tenant_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> Tuple[AsyncIterator[str], List[Dict[str, Any]], str]:
         """
-        Stream RAG answer tokens asynchronously.
+        Stream RAG answer tokens asynchronously with tenant isolation.
         """
         if not self.llm:
             raise ValueError("LLM is not initialized. Ensure GOOGLE_API_KEY is configured.")
@@ -232,7 +266,13 @@ class RAGPipeline:
             question, chat_history=chat_history, llm=self.llm
         )
         k_val = top_k or self.top_k
-        raw_candidates = self.retriever.retrieve(clean_query, k=k_val * 2, filter_dict=filter_dict)
+        raw_candidates = self.retriever.retrieve(
+            clean_query,
+            k=k_val * 2,
+            filter_dict=filter_dict,
+            tenant_id=tenant_id,
+            session_id=session_id,
+        )
 
         ranked_docs = Reranker.rerank(
             raw_candidates, min_score=self.similarity_threshold, top_n=max(k_val, 6)
@@ -243,34 +283,40 @@ class RAGPipeline:
         if not ranked_docs:
             async def empty_stream():
                 yield "I could not find any relevant information in the uploaded documents."
-            return empty_stream(), []
+            return empty_stream(), [], clean_query
 
         prompt_template = get_rag_prompt_template()
         messages = prompt_template.format_messages(context=context_str, question=clean_query)
 
         token_stream = self.llm.astream(messages)
-        return token_stream, citations
+        return token_stream, citations, clean_query
 
-    def delete_document(self, filename: str) -> int:
+    def delete_document(self, filename: str, tenant_id: Optional[str] = None) -> int:
         """
-        Remove document chunks by filename.
+        Remove document chunks by filename (scoped to tenant if provided).
         """
-        return self.vector_store.delete_by_source(filename)
+        return self.vector_store.delete_by_source(filename, tenant_id=tenant_id)
 
-    def clear_all(self) -> int:
+    def clear_all(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> int:
         """
-        Remove all indexed documents and reset vector store.
+        Remove indexed documents (scoped to tenant/session if provided).
         """
-        return self.vector_store.clear_all()
+        return self.vector_store.clear_all(tenant_id=tenant_id, session_id=session_id)
 
-    def list_documents(self) -> List[str]:
+    def list_documents(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> List[str]:
         """
-        List distinct filenames indexed in the vector store.
+        List distinct filenames indexed in the vector store (scoped to tenant/session if provided).
         """
-        return self.vector_store.list_sources()
+        return self.vector_store.list_sources(tenant_id=tenant_id, session_id=session_id)
 
-    def count(self) -> int:
+    def count(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> int:
         """
-        Total chunks indexed.
+        Total chunks indexed (scoped to tenant/session if provided).
         """
-        return self.vector_store.count()
+        return self.vector_store.count(tenant_id=tenant_id, session_id=session_id)

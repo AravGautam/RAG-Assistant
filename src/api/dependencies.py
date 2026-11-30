@@ -1,32 +1,38 @@
 """
-FastAPI dependency injection providers.
+FastAPI dependency injection providers including JWT + MongoDB tenant authentication.
 """
-from functools import lru_cache
 from typing import Optional
-from fastapi import Depends
+from fastapi import Depends, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from src.auth.mongo_store import MongoTenantStore, get_mongo_store
+from src.auth.service import (
+    AuthService,
+    AuthenticatedUser,
+    DatabaseUnavailableError,
+    SessionExpiredError,
+    get_auth_service,
+)
 from src.config.settings import Settings, get_settings
 from src.embeddings.embedder import Embedder
-from src.vectorstore.client import ChromaVectorStore
 from src.generation.llm import GeminiLLM
 from src.pipeline.rag_pipeline import RAGPipeline
+from src.vectorstore.client import ChromaVectorStore
 
 # Module-level singletons
 _VECTOR_STORE: Optional[ChromaVectorStore] = None
 _PIPELINE: Optional[RAGPipeline] = None
 
+bearer_scheme = HTTPBearer(auto_error=False)
+
 
 def get_app_settings() -> Settings:
-    """
-    Dependency returning application settings.
-    """
+    """Dependency returning application settings."""
     return get_settings()
 
 
 def get_embedder(settings: Settings = Depends(get_app_settings)) -> Embedder:
-    """
-    Dependency returning the shared Hugging Face Embedder instance.
-    """
+    """Dependency returning the shared Hugging Face Embedder instance."""
     return Embedder.get_instance(
         model_name=settings.embedding_model_name,
         device=settings.embedding_device,
@@ -37,9 +43,7 @@ def get_vector_store(
     settings: Settings = Depends(get_app_settings),
     embedder: Embedder = Depends(get_embedder),
 ) -> ChromaVectorStore:
-    """
-    Dependency returning the shared ChromaVectorStore instance.
-    """
+    """Dependency returning the shared ChromaVectorStore instance."""
     global _VECTOR_STORE
     if _VECTOR_STORE is None:
         _VECTOR_STORE = ChromaVectorStore(
@@ -51,9 +55,7 @@ def get_vector_store(
 
 
 def get_llm(settings: Settings = Depends(get_app_settings)) -> Optional[GeminiLLM]:
-    """
-    Dependency returning initialized Gemini LLM if API key is present.
-    """
+    """Dependency returning initialized Gemini LLM if API key is present."""
     if not settings.google_api_key:
         return None
     return GeminiLLM(
@@ -69,9 +71,7 @@ def get_pipeline(
     vector_store: ChromaVectorStore = Depends(get_vector_store),
     llm: Optional[GeminiLLM] = Depends(get_llm),
 ) -> RAGPipeline:
-    """
-    Dependency returning the unified RAGPipeline instance.
-    """
+    """Dependency returning the unified RAGPipeline instance."""
     global _PIPELINE
     if _PIPELINE is None:
         _PIPELINE = RAGPipeline(
@@ -83,7 +83,53 @@ def get_pipeline(
             similarity_threshold=settings.similarity_threshold,
         )
     else:
-        # Update LLM if API key became available or changed
         _PIPELINE.llm = llm
     return _PIPELINE
 
+
+def get_auth_service_dep() -> AuthService:
+    """Dependency returning the AuthService."""
+    return get_auth_service()
+
+
+def get_mongo_store_dep() -> MongoTenantStore:
+    """Dependency returning the shared MongoTenantStore."""
+    try:
+        return get_mongo_store()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"MongoDB is not available: {exc}",
+        ) from exc
+
+
+def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    token: Optional[str] = Query(default=None, description="Optional JWT token query parameter for inline iframe rendering."),
+    auth_service: AuthService = Depends(get_auth_service_dep),
+) -> AuthenticatedUser:
+    """
+    Validate Bearer JWT (or ?token= for inline PDF iframe) and active MongoDB session.
+    Returns the authenticated user along with their isolated tenant_id and session_id.
+    """
+    raw_token = credentials.credentials if credentials and credentials.credentials else token
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required. Please sign in.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        return auth_service.verify_token(raw_token)
+    except SessionExpiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except DatabaseUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc

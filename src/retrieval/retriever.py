@@ -49,20 +49,26 @@ class HybridRetriever:
         self.vector_store = vector_store
         self.top_k = top_k
         self.score_threshold = score_threshold
-        self._bm25 = BM25Retriever()
-        self._bm25_doc_count = -1
+        self._bm25_by_tenant: Dict[str, Tuple[int, BM25Retriever]] = {}
 
-    def _sync_bm25_index(self, filter_dict: Optional[Dict[str, Any]] = None) -> None:
-        """Ensure BM25 index reflects current vector store documents."""
+    def _get_bm25_for_tenant(self, tenant_id: Optional[str] = None) -> BM25Retriever:
+        """Ensure a tenant-isolated BM25 index reflects only that tenant's documents."""
+        scope_key = tenant_id or "__global__"
         try:
-            current_count = self.vector_store.count()
-            if current_count != self._bm25_doc_count or current_count == 0:
-                all_docs = self.vector_store.get_all_documents()
-                self._bm25.index_documents(all_docs)
-                self._bm25_doc_count = current_count
-                logger.info("Synchronized BM25 index with %d documents", len(all_docs))
+            current_count = self.vector_store.count(tenant_id=tenant_id)
+            cached = self._bm25_by_tenant.get(scope_key)
+            if cached is None or cached[0] != current_count or current_count == 0:
+                tenant_filter = {"tenant_id": tenant_id} if tenant_id else None
+                all_docs = self.vector_store.get_all_documents(filter_dict=tenant_filter)
+                bm25 = BM25Retriever()
+                bm25.index_documents(all_docs)
+                self._bm25_by_tenant[scope_key] = (current_count, bm25)
+                logger.info("Synchronized BM25 index for tenant '%s' (%d documents)", scope_key, len(all_docs))
+                return bm25
+            return cached[1]
         except Exception as e:
             logger.warning("Failed to synchronize BM25 index: %s", str(e))
+            return BM25Retriever()
 
     @classmethod
     def is_summary_query(cls, query: str) -> bool:
@@ -81,14 +87,26 @@ class HybridRetriever:
         k: Optional[int] = None,
         filter_dict: Optional[Dict[str, Any]] = None,
         top_k: Optional[int] = None,
+        tenant_id: Optional[str] = None,
+        session_id: Optional[str] = None,
         **kwargs: Any,
     ) -> List[Tuple[Document, float]]:
         """
-        Perform hybrid retrieval combining dense vector search and BM25 keyword search
-        using Reciprocal Rank Fusion (RRF).
+        Perform tenant-isolated hybrid retrieval combining dense vector search,
+        BM25 keyword search, and CLIP visual search using Reciprocal Rank Fusion (RRF).
         """
         limit = k or top_k or self.top_k
-        target_file = filter_dict.get("filename") if filter_dict else None
+
+        effective_filter: Dict[str, Any] = dict(filter_dict or {})
+        if tenant_id:
+            effective_filter["tenant_id"] = tenant_id
+        if session_id:
+            effective_filter["session_id"] = session_id
+
+        scoped_filter = effective_filter if effective_filter else None
+        target_file = effective_filter.get("filename")
+        effective_tenant = effective_filter.get("tenant_id")
+        effective_session = effective_filter.get("session_id")
 
         results: List[Tuple[Document, float]] = []
 
@@ -96,7 +114,10 @@ class HybridRetriever:
         if self.is_summary_query(query):
             logger.info("Detected summary query: '%s'. Fetching initial document chunks.", query)
             initial_chunks = self.vector_store.get_initial_chunks(
-                filename=target_file, max_chunks=6
+                filename=target_file,
+                max_chunks=6,
+                tenant_id=effective_tenant,
+                session_id=effective_session,
             )
             results.extend(initial_chunks)
 
@@ -105,25 +126,25 @@ class HybridRetriever:
             dense_matches = self.vector_store.similarity_search_with_score(
                 query=query,
                 k=limit * 2,
-                filter_dict=filter_dict,
+                filter_dict=scoped_filter,
             )
         except Exception as e:
             logger.warning("Dense vector search failed: %s", str(e))
             dense_matches = []
 
-        # 3. BM25 Lexical Keyword Search
-        self._sync_bm25_index(filter_dict)
+        # 3. BM25 Lexical Keyword Search (strictly tenant-isolated corpus)
+        bm25_engine = self._get_bm25_for_tenant(effective_tenant)
         try:
-            bm25_matches = self._bm25.search(
+            bm25_matches = bm25_engine.search(
                 query=query,
                 k=limit * 2,
-                filter_dict=filter_dict,
+                filter_dict=scoped_filter,
             )
         except Exception as e:
             logger.warning("BM25 lexical search failed: %s", str(e))
             bm25_matches = []
 
-        # 4. Visual Cross-Modal CLIP Search
+        # 4. Visual Cross-Modal CLIP Search (strictly tenant-isolated)
         visual_matches: List[Document] = []
         try:
             from src.embeddings.image_embedder import ImageEmbedder
@@ -132,7 +153,7 @@ class HybridRetriever:
                 img_hits = self.vector_store.search_images(
                     query_embedding=query_img_emb,
                     k=limit,
-                    filter_dict=filter_dict,
+                    filter_dict=scoped_filter,
                 )
                 for hit in img_hits:
                     if hit.get("distance", 1.0) < 0.45:

@@ -96,15 +96,26 @@ class BM25Retriever:
         if not query_tokens:
             return []
 
-        filter_filename = filter_dict.get("filename") if filter_dict else None
+        filter_keys = {
+            k: v for k, v in (filter_dict or {}).items()
+            if not k.startswith("$") and v is not None and v != ""
+        }
 
         scores: List[Tuple[int, float]] = []
 
         for idx, doc in enumerate(self.documents):
-            # Apply filename filter if specified
-            if filter_filename:
-                doc_file = doc.metadata.get("filename") or doc.metadata.get("source")
-                if doc_file != filter_filename:
+            # Apply all metadata filters (e.g. tenant_id, session_id, filename)
+            if filter_keys:
+                matched = True
+                for fk, fv in filter_keys.items():
+                    if fk == "filename":
+                        doc_val = doc.metadata.get("filename") or doc.metadata.get("source")
+                    else:
+                        doc_val = doc.metadata.get(fk)
+                    if doc_val != fv:
+                        matched = False
+                        break
+                if not matched:
                     continue
 
             doc_len = self.doc_lengths[idx]

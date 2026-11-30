@@ -102,20 +102,56 @@ class DocumentLoader:
         filename: str,
         api_key: Optional[str] = None,
         vector_store: Optional[Any] = None,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
-        Load documents from raw in-memory bytes based on file extension.
+        Load documents from raw in-memory bytes based on file extension,
+        tagged with tenant, user, and session isolation metadata.
         """
-        ext = Path(filename).suffix.lower()
+        from src.auth.security import sanitize_filename
+        safe_filename = sanitize_filename(filename)
+        ext = Path(safe_filename).suffix.lower()
 
         if ext in ALLOWED_PDF_EXTENSIONS:
-            return cls._load_pdf_from_bytes(file_bytes, filename, api_key=api_key, vector_store=vector_store)
+            return cls._load_pdf_from_bytes(
+                file_bytes,
+                safe_filename,
+                api_key=api_key,
+                vector_store=vector_store,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
         elif ext in ALLOWED_IMAGE_EXTENSIONS:
-            return cls._load_image_from_bytes(file_bytes, filename, api_key=api_key, vector_store=vector_store)
+            return cls._load_image_from_bytes(
+                file_bytes,
+                safe_filename,
+                api_key=api_key,
+                vector_store=vector_store,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
         elif ext in [".md", ".markdown"]:
-            return cls._load_text_from_bytes(file_bytes, filename, doc_type="markdown")
+            return cls._load_text_from_bytes(
+                file_bytes,
+                safe_filename,
+                doc_type="markdown",
+                tenant_id=tenant_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
         elif ext in [".txt", ".text"]:
-            return cls._load_text_from_bytes(file_bytes, filename, doc_type="text")
+            return cls._load_text_from_bytes(
+                file_bytes,
+                safe_filename,
+                doc_type="text",
+                tenant_id=tenant_id,
+                user_id=user_id,
+                session_id=session_id,
+            )
         else:
             raise DocumentLoaderError(
                 f"Unsupported file format: '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_ALL_EXTENSIONS))}"
@@ -127,6 +163,9 @@ class DocumentLoader:
         file_path: str,
         api_key: Optional[str] = None,
         vector_store: Optional[Any] = None,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
         Load documents from a filesystem path.
@@ -138,7 +177,15 @@ class DocumentLoader:
         with open(path, "rb") as f:
             file_bytes = f.read()
 
-        return cls.load_from_bytes(file_bytes, path.name, api_key=api_key, vector_store=vector_store)
+        return cls.load_from_bytes(
+            file_bytes,
+            path.name,
+            api_key=api_key,
+            vector_store=vector_store,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        )
 
     @classmethod
     def _load_image_from_bytes(
@@ -147,23 +194,21 @@ class DocumentLoader:
         filename: str,
         api_key: Optional[str] = None,
         vector_store: Optional[Any] = None,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
-        Load a standalone image (.png, .jpg, etc.):
-        1. Saves image locally in data/extracted_images/ and data/raw/
-        2. Computes 512-dim CLIP embedding
-        3. Transcribes full visual details, flowcharts, and labels via Gemini Vision
-        4. Upserts CLIP embedding into ChromaDB image collection
-        5. Returns LangChain Document with rich text and visual metadata
+        Load a standalone image (.png, .jpg, etc.) into tenant-isolated directories and collections.
         """
-        extracted_dir = Path("data/extracted_images")
+        extracted_dir = Path("data/extracted_images") / tenant_id
         extracted_dir.mkdir(parents=True, exist_ok=True)
         saved_img_path = extracted_dir / filename
         with open(saved_img_path, "wb") as f:
             f.write(file_bytes)
 
-        # Also ensure saved in data/raw for inline preview
-        raw_dir = Path("data/raw")
+        # Also ensure saved in tenant raw directory for inline preview
+        raw_dir = Path("data/raw") / tenant_id
         raw_dir.mkdir(parents=True, exist_ok=True)
         raw_img_path = raw_dir / filename
         if not raw_img_path.exists():
@@ -185,22 +230,27 @@ class DocumentLoader:
         if not vision_text.strip():
             vision_text = f"Visual Image Document: {filename}\nContains diagram, photo, or visual content."
 
+        base_metadata: Dict[str, Any] = {
+            "source": filename,
+            "filename": filename,
+            "page_number": 1,
+            "total_pages": 1,
+            "doc_type": "image",
+            "image_path": str(saved_img_path),
+            "tenant_id": tenant_id,
+            "user_id": user_id or "",
+            "session_id": session_id or "",
+        }
+
         # 3. Store CLIP embedding in ChromaDB image collection
         if clip_vector is not None:
             try:
                 from src.vectorstore.client import ChromaVectorStore
                 vs = vector_store or ChromaVectorStore()
                 vs.add_image_embedding(
-                    image_id=f"{filename}_img_1",
+                    image_id=f"{tenant_id}_{filename}_img_1",
                     embedding=clip_vector,
-                    metadata={
-                        "source": filename,
-                        "filename": filename,
-                        "page_number": 1,
-                        "total_pages": 1,
-                        "doc_type": "image",
-                        "image_path": str(saved_img_path),
-                    },
+                    metadata=base_metadata,
                     document_text=vision_text[:500],
                 )
             except Exception as e:
@@ -208,16 +258,9 @@ class DocumentLoader:
 
         doc = Document(
             page_content=vision_text,
-            metadata={
-                "source": filename,
-                "filename": filename,
-                "page_number": 1,
-                "total_pages": 1,
-                "doc_type": "image",
-                "image_path": str(saved_img_path),
-            },
+            metadata=base_metadata,
         )
-        logger.info("Successfully loaded image document '%s' (content length: %d chars)", filename, len(vision_text))
+        logger.info("Successfully loaded image document '%s' for tenant '%s' (content length: %d chars)", filename, tenant_id, len(vision_text))
         return [doc]
 
     @classmethod
@@ -227,16 +270,14 @@ class DocumentLoader:
         filename: str,
         api_key: Optional[str] = None,
         vector_store: Optional[Any] = None,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
-        Extract text and visual diagrams page-by-page from PDF bytes.
-        Employs adaptive classification:
-        - Category A (Text-only): Fast digital extraction.
-        - Category B (Visual/Diagram/Scanned/Low text): Pixmap rendering + Gemini Vision + CLIP embedding.
-        - Category C (Mixed text + figures): Native text + Gemini Vision diagram transcription + CLIP embedding.
-        Uses ThreadPoolExecutor for concurrent vision extraction.
+        Extract text and visual diagrams page-by-page from PDF bytes with tenant isolation.
         """
-        extracted_dir = Path("data/extracted_images")
+        extracted_dir = Path("data/extracted_images") / tenant_id
         extracted_dir.mkdir(parents=True, exist_ok=True)
 
         if HAS_PYMUPDF:
@@ -293,7 +334,7 @@ class DocumentLoader:
                             clip_vec = embedder.embed_image(pix_bytes)
                             if clip_vec and vector_store_inst:
                                 vector_store_inst.add_image_embedding(
-                                    image_id=f"{filename}_p{page_num}",
+                                    image_id=f"{tenant_id}_{filename}_p{page_num}",
                                     embedding=clip_vec,
                                     metadata={
                                         "source": filename,
@@ -302,6 +343,9 @@ class DocumentLoader:
                                         "total_pages": total_pages,
                                         "doc_type": "pdf_page_image",
                                         "image_path": str(page_img_path),
+                                        "tenant_id": tenant_id,
+                                        "user_id": user_id or "",
+                                        "session_id": session_id or "",
                                     },
                                     document_text=native_text[:300],
                                 )
@@ -377,14 +421,18 @@ class DocumentLoader:
                                     "page_number": p_num,
                                     "total_pages": total_pages,
                                     "doc_type": "pdf",
+                                    "tenant_id": tenant_id,
+                                    "user_id": user_id or "",
+                                    "session_id": session_id or "",
                                 },
                             )
                         )
 
                 if documents:
                     logger.info(
-                        "Parsed PDF '%s' via PyMuPDF: %d total pages, %d visual pages processed",
+                        "Parsed PDF '%s' via PyMuPDF for tenant '%s': %d total pages, %d visual pages processed",
                         filename,
+                        tenant_id,
                         total_pages,
                         len(vision_tasks),
                     )
@@ -411,6 +459,9 @@ class DocumentLoader:
                                     "page_number": page_idx + 1,
                                     "total_pages": total_pages,
                                     "doc_type": "pdf",
+                                    "tenant_id": tenant_id,
+                                    "user_id": user_id or "",
+                                    "session_id": session_id or "",
                                 },
                             )
                         )
@@ -423,7 +474,13 @@ class DocumentLoader:
 
     @classmethod
     def _load_text_from_bytes(
-        cls, file_bytes: bytes, filename: str, doc_type: str
+        cls,
+        file_bytes: bytes,
+        filename: str,
+        doc_type: str,
+        tenant_id: str = "default",
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
         Load plain text or markdown from bytes.
@@ -439,6 +496,9 @@ class DocumentLoader:
                         "page_number": 1,
                         "total_pages": 1,
                         "doc_type": doc_type,
+                        "tenant_id": tenant_id,
+                        "user_id": user_id or "",
+                        "session_id": session_id or "",
                     },
                 )
             ]

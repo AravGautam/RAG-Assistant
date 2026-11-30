@@ -11,8 +11,9 @@ from fastapi.responses import JSONResponse
 from src.config.settings import Settings, get_settings
 from src.config.logging_config import setup_logging
 from src.api.schemas import HealthResponse
-from src.api.routes import chat_router, documents_router
+from src.api.routes import auth_router, chat_router, documents_router
 from src.api.dependencies import get_pipeline
+from src.auth.mongo_store import get_mongo_store
 from src.pipeline.rag_pipeline import RAGPipeline
 
 logger = logging.getLogger(__name__)
@@ -55,16 +56,19 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Enable CORS for frontend clients
+    # Enable CORS for Vercel / frontend clients (Bearer token auth, no cookies required)
+    raw_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    allow_origins = raw_origins or ["*"]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=allow_origins,
+        allow_credentials=False if "*" in allow_origins else True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
     # Register API v1 Routers
+    app.include_router(auth_router, prefix="/api/v1")
     app.include_router(documents_router, prefix="/api/v1")
     app.include_router(chat_router, prefix="/api/v1")
 
@@ -85,17 +89,21 @@ def create_app() -> FastAPI:
         current_settings: Settings = Depends(get_settings),
     ) -> HealthResponse:
         """
-        Return the health status, version, and current index metrics.
+        Return the health status, version, and MongoDB connectivity status.
         """
-        distinct_docs = pipeline.list_documents()
-        total_chunks = pipeline.count()
+        mongo_ok = False
+        try:
+            mongo_ok = get_mongo_store().ping()
+        except Exception:
+            mongo_ok = False
 
         return HealthResponse(
             status="ok",
             app_name=current_settings.app_name,
             version=current_settings.app_version,
-            total_chunks=total_chunks,
-            distinct_documents=len(distinct_docs),
+            total_chunks=pipeline.count(),
+            distinct_documents=len(pipeline.list_documents()),
+            mongo_connected=mongo_ok,
         )
 
     @app.get(

@@ -14,6 +14,24 @@ from src.embeddings.embedder import Embedder
 logger = logging.getLogger(__name__)
 
 
+def build_chroma_where(filter_dict: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Convert a flat metadata filter dict into a valid ChromaDB `where` expression.
+    ChromaDB requires `$and` when multiple metadata fields are filtered together.
+    """
+    if not filter_dict:
+        return None
+    if any(k.startswith("$") for k in filter_dict):
+        return filter_dict
+
+    clean = {k: v for k, v in filter_dict.items() if v is not None and v != ""}
+    if not clean:
+        return None
+    if len(clean) == 1:
+        return clean
+    return {"$and": [{k: v} for k, v in clean.items()]}
+
+
 class ChromaVectorStore(BaseVectorStore):
     """
     Production-grade ChromaDB vector store with disk persistence.
@@ -92,19 +110,20 @@ class ChromaVectorStore(BaseVectorStore):
     def add_documents(self, documents: List[Document]) -> List[str]:
         """
         Add documents to Chroma with metadata. Automatically purges existing chunks
-        for the same filename first to prevent duplicate entries.
+        for the same filename within the same tenant first to prevent duplicate entries.
         """
         if not documents:
             return []
 
         self._ensure_collection_valid()
         filename = documents[0].metadata.get("filename")
+        tenant_id = documents[0].metadata.get("tenant_id")
         if filename:
-            # Purge previous version of this document if present
-            self.delete_by_source(filename)
+            # Purge previous version of this document for this tenant only
+            self.delete_by_source(filename, tenant_id=tenant_id)
 
         doc_ids = self._vectorstore.add_documents(documents)
-        logger.info("Indexed %d chunks into collection '%s'", len(doc_ids), self.collection_name)
+        logger.info("Indexed %d chunks into collection '%s' (tenant='%s')", len(doc_ids), self.collection_name, tenant_id)
         return doc_ids
 
     def similarity_search(
@@ -114,7 +133,8 @@ class ChromaVectorStore(BaseVectorStore):
         Search for top-k similar chunks.
         """
         self._ensure_collection_valid()
-        return self._vectorstore.similarity_search(query=query, k=k, filter=filter_dict)
+        where = build_chroma_where(filter_dict)
+        return self._vectorstore.similarity_search(query=query, k=k, filter=where)
 
     def similarity_search_with_score(
         self, query: str, k: int = 4, filter_dict: Optional[Dict[str, Any]] = None
@@ -123,20 +143,29 @@ class ChromaVectorStore(BaseVectorStore):
         Search for top-k similar chunks with cosine distance scores.
         """
         self._ensure_collection_valid()
+        where = build_chroma_where(filter_dict)
         return self._vectorstore.similarity_search_with_score(
-            query=query, k=k, filter=filter_dict
+            query=query, k=k, filter=where
         )
 
     def get_initial_chunks(
-        self, filename: Optional[str] = None, max_chunks: int = 6
+        self,
+        filename: Optional[str] = None,
+        max_chunks: int = 6,
+        tenant_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Tuple[Document, float]]:
         """
         Retrieve introductory/first chunks of a document sorted by page and chunk index.
-        Ideal for document summarization, agendas, and overviews.
+        Strictly scoped by tenant_id / session_id when provided.
         """
         self._ensure_collection_valid()
         try:
-            where_filter = {"filename": filename} if filename else None
+            where_filter = build_chroma_where({
+                "filename": filename,
+                "tenant_id": tenant_id,
+                "session_id": session_id,
+            })
             records = self._vectorstore._collection.get(
                 where=where_filter,
                 include=["documents", "metadatas"],
@@ -171,8 +200,9 @@ class ChromaVectorStore(BaseVectorStore):
         """
         self._ensure_collection_valid()
         try:
+            where_filter = build_chroma_where(filter_dict)
             records = self._vectorstore._collection.get(
-                where=filter_dict,
+                where=where_filter,
                 include=["documents", "metadatas"],
             )
             raw_docs = records.get("documents", [])
@@ -203,7 +233,7 @@ class ChromaVectorStore(BaseVectorStore):
                 metadatas=[metadata],
                 documents=[document_text] if document_text else ["visual_asset"],
             )
-            logger.info("Indexed image embedding '%s' (filename='%s')", image_id, metadata.get("filename"))
+            logger.info("Indexed image embedding '%s' (filename='%s', tenant='%s')", image_id, metadata.get("filename"), metadata.get("tenant_id"))
         except Exception as e:
             logger.error("Failed to add image embedding '%s': %s", image_id, str(e))
 
@@ -222,7 +252,7 @@ class ChromaVectorStore(BaseVectorStore):
             if self.count_images() == 0:
                 return []
 
-            where_filter = filter_dict if filter_dict else None
+            where_filter = build_chroma_where(filter_dict)
             results = self._image_col.query(
                 query_embeddings=[query_embedding],
                 n_results=k,
@@ -250,93 +280,111 @@ class ChromaVectorStore(BaseVectorStore):
             logger.warning("Visual image search failed: %s", str(e))
             return []
 
-    def count_images(self, filename: Optional[str] = None) -> int:
+    def count_images(
+        self, filename: Optional[str] = None, tenant_id: Optional[str] = None
+    ) -> int:
         """
-        Count the number of indexed image embeddings (optionally filtered by filename).
+        Count the number of indexed image embeddings (optionally filtered by tenant/filename).
         """
         self._ensure_collection_valid()
         try:
-            if filename:
-                recs = self._image_col.get(where={"filename": filename})
+            where_filter = build_chroma_where({"filename": filename, "tenant_id": tenant_id})
+            if where_filter:
+                recs = self._image_col.get(where=where_filter, include=[])
                 return len(recs.get("ids", []))
             return self._image_col.count()
         except Exception:
             return 0
 
-    def delete_by_source(self, filename: str) -> int:
+    def delete_by_source(
+        self, filename: str, tenant_id: Optional[str] = None
+    ) -> int:
         """
-        Remove all text chunks and image embeddings associated with a specific file.
+        Remove all text chunks and image embeddings associated with a specific file (scoped to tenant if set).
         """
         self._ensure_collection_valid()
         deleted_count = 0
+        where_filter = build_chroma_where({"filename": filename, "tenant_id": tenant_id})
         try:
             records = self._vectorstore._collection.get(
-                where={"filename": filename},
-                include=["metadatas"],
+                where=where_filter,
+                include=[],
             )
             ids_to_delete = records.get("ids", [])
             if ids_to_delete:
                 self._vectorstore._collection.delete(ids=ids_to_delete)
-                logger.info("Deleted %d text chunks for file '%s'", len(ids_to_delete), filename)
+                logger.info("Deleted %d text chunks for file '%s' (tenant='%s')", len(ids_to_delete), filename, tenant_id)
                 deleted_count += len(ids_to_delete)
         except Exception as e:
             logger.error("Error deleting text chunks for '%s': %s", filename, str(e))
 
         try:
-            img_records = self._image_col.get(where={"filename": filename})
+            img_records = self._image_col.get(where=where_filter, include=[])
             img_ids = img_records.get("ids", [])
             if img_ids:
                 self._image_col.delete(ids=img_ids)
-                logger.info("Deleted %d image embeddings for file '%s'", len(img_ids), filename)
+                logger.info("Deleted %d image embeddings for file '%s' (tenant='%s')", len(img_ids), filename, tenant_id)
         except Exception as e:
             logger.warning("Error deleting image embeddings for '%s': %s", filename, str(e))
 
         return deleted_count
 
-    def clear_all(self) -> int:
+    def clear_all(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> int:
         """
-        Remove all records and wipe the vector store completely without breaking collection references.
+        Remove records from the vector store (scoped to tenant/session when provided).
         """
         self._ensure_collection_valid()
         deleted_count = 0
+        where_filter = build_chroma_where({"tenant_id": tenant_id, "session_id": session_id})
         try:
-            records = self._vectorstore._collection.get()
+            records = self._vectorstore._collection.get(where=where_filter, include=[])
             ids = records.get("ids", [])
             if ids:
                 self._vectorstore._collection.delete(ids=ids)
-            logger.info("Cleared text vector store (%d chunks removed)", len(ids))
+            logger.info("Cleared text vector store (%d chunks removed, tenant='%s')", len(ids), tenant_id)
             deleted_count += len(ids)
         except Exception as e:
             logger.error("Error clearing text vector store: %s", str(e))
 
         try:
-            img_records = self._image_col.get()
+            img_records = self._image_col.get(where=where_filter, include=[])
             img_ids = img_records.get("ids", [])
             if img_ids:
                 self._image_col.delete(ids=img_ids)
-            logger.info("Cleared image vector store (%d images removed)", len(img_ids))
+            logger.info("Cleared image vector store (%d images removed, tenant='%s')", len(img_ids), tenant_id)
         except Exception as e:
             logger.warning("Error clearing image vector store: %s", str(e))
 
         return deleted_count
 
-    def count(self) -> int:
+    def count(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> int:
         """
-        Total number of chunks in the collection.
+        Total number of chunks in the collection (scoped to tenant/session if provided).
         """
         self._ensure_collection_valid()
         try:
+            where_filter = build_chroma_where({"tenant_id": tenant_id, "session_id": session_id})
+            if where_filter:
+                records = self._vectorstore._collection.get(where=where_filter, include=[])
+                return len(records.get("ids", []))
             return self._vectorstore._collection.count()
         except Exception:
             return 0
 
-    def list_sources(self) -> List[str]:
+    def list_sources(
+        self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
+    ) -> List[str]:
         """
-        List distinct filenames currently indexed.
+        List distinct filenames currently indexed (scoped to tenant/session if provided).
         """
         self._ensure_collection_valid()
         try:
-            records = self._vectorstore._collection.get(include=["metadatas"])
+            where_filter = build_chroma_where({"tenant_id": tenant_id, "session_id": session_id})
+            records = self._vectorstore._collection.get(where=where_filter, include=["metadatas"])
             metadatas = records.get("metadatas", [])
             distinct_sources: Set[str] = set()
             for meta in metadatas:
