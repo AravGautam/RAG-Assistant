@@ -88,6 +88,7 @@ class RAGPipeline:
 
         # 4. Index into vector store
         self.vector_store.add_documents(chunks)
+        self.retriever.invalidate_bm25(tenant_id=tenant_id)
 
         stats["total_pages"] = raw_docs[0].metadata.get("total_pages", len(raw_docs)) if raw_docs else 0
         stats["tenant_id"] = tenant_id
@@ -295,7 +296,9 @@ class RAGPipeline:
         """
         Remove document chunks by filename (scoped to tenant if provided).
         """
-        return self.vector_store.delete_by_source(filename, tenant_id=tenant_id)
+        deleted = self.vector_store.delete_by_source(filename, tenant_id=tenant_id)
+        self.retriever.invalidate_bm25(tenant_id=tenant_id)
+        return deleted
 
     def clear_all(
         self, tenant_id: Optional[str] = None, session_id: Optional[str] = None
@@ -303,7 +306,30 @@ class RAGPipeline:
         """
         Remove indexed documents (scoped to tenant/session if provided).
         """
-        return self.vector_store.clear_all(tenant_id=tenant_id, session_id=session_id)
+        deleted = self.vector_store.clear_all(tenant_id=tenant_id, session_id=session_id)
+        self.retriever.invalidate_bm25(tenant_id=tenant_id)
+        return deleted
+
+    def count_images(self, tenant_id: Optional[str] = None) -> int:
+        """
+        Total CLIP image embeddings indexed (scoped to tenant if provided).
+        """
+        if hasattr(self.vector_store, "count_images"):
+            return self.vector_store.count_images(tenant_id=tenant_id)
+        return 0
+
+    def clean_tenant_embeddings(self, tenant_id: str) -> Dict[str, int]:
+        """
+        Purge all text chunks, CLIP image embeddings, and BM25 index cache for one tenant.
+        """
+        image_count_before = self.count_images(tenant_id=tenant_id)
+        text_chunks_deleted = self.vector_store.clear_all(tenant_id=tenant_id)
+        self.retriever.invalidate_bm25(tenant_id=tenant_id)
+        image_count_after = self.count_images(tenant_id=tenant_id)
+        return {
+            "text_chunks_deleted": text_chunks_deleted,
+            "image_embeddings_deleted": max(0, image_count_before - image_count_after),
+        }
 
     def list_documents(
         self, tenant_id: Optional[str] = None, session_id: Optional[str] = None

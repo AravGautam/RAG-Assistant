@@ -135,3 +135,155 @@ class HealthResponse(BaseModel):
     total_chunks: int
     distinct_documents: int
     mongo_connected: bool = False
+
+
+class AdminLoginRequest(BaseModel):
+    """Request body for unlocking the hidden admin console via PIN."""
+
+    pin: str = Field(..., min_length=1, max_length=64)
+
+
+class AdminLoginResponse(BaseModel):
+    """Admin JWT response."""
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_in_minutes: int
+
+
+class AdminPinChangeRequest(BaseModel):
+    """Request body to rotate the 4-character alphanumeric admin PIN."""
+
+    current_pin: str = Field(..., min_length=4, max_length=4)
+    new_pin: str = Field(..., min_length=4, max_length=4)
+
+
+class AdminSuspendRequest(BaseModel):
+    """Toggle suspension status for a user."""
+
+    suspended: bool
+
+
+class AdminUserItem(BaseModel):
+    """Summary of a registered tenant user and their vector footprint."""
+
+    user_id: str
+    tenant_id: str
+    username: str
+    email: str
+    workspace_name: str
+    is_active: bool = True
+    created_at: Optional[str] = None
+    last_login_at: Optional[str] = None
+    suspended_at: Optional[str] = None
+    document_count: int = 0
+    chunk_count: int = 0
+    image_count: int = 0
+    active_sessions: int = 0
+
+
+class AdminSessionItem(BaseModel):
+    """Login session record for the admin activity log."""
+
+    session_id: str
+    user_id: str
+    tenant_id: str
+    email: str
+    username: str = ""
+    active: bool = True
+    ip_address: str = ""
+    user_agent: str = ""
+    created_at: Optional[str] = None
+    expires_at: Optional[str] = None
+    logged_out_at: Optional[str] = None
+    revoked_by: Optional[str] = None
+
+
+class AdminOverviewResponse(BaseModel):
+    """Full admin dashboard snapshot."""
+
+    total_users: int
+    active_users: int
+    suspended_users: int
+    active_sessions: int
+    total_chunks: int
+    total_images: int
+    users: List[AdminUserItem]
+    sessions: List[AdminSessionItem]
+    team: List["TeamDeveloperItem"] = Field(default_factory=list)
+
+
+class AdminSuspendResponse(BaseModel):
+    """Response returned after suspending or unsuspending a user."""
+
+    user_id: str
+    is_active: bool
+    revoked_sessions: int = 0
+    message: str
+
+
+class AdminCleanEmbeddingsResponse(BaseModel):
+    """Response returned after purging a tenant's embeddings."""
+
+    tenant_id: str
+    text_chunks_deleted: int
+    image_embeddings_deleted: int
+    mongo_docs_deleted: int
+    files_cleared: bool
+    message: str
+
+
+class AdminDeleteUserResponse(BaseModel):
+    """Response returned after permanently deleting a user and their tenant data."""
+
+    user_id: str
+    tenant_id: str
+    sessions_deleted: int
+    documents_deleted: int
+    text_chunks_deleted: int
+    image_embeddings_deleted: int
+    message: str
+
+
+class TeamCustomLink(BaseModel):
+    """Custom labeled external link for a developer card."""
+
+    label: str = Field(..., min_length=1, max_length=40)
+    url: str = Field(..., min_length=1, max_length=500)
+
+
+class TeamDeveloperItem(BaseModel):
+    """Developer profile rendered on /about and editable in /admin."""
+
+    dev_id: str
+    name: str
+    initials: str
+    role: str = ""
+    email: str = ""
+    portfolio: str = ""
+    github: str = ""
+    linkedin: str = ""
+    bio: str = ""
+    extra_links: List[TeamCustomLink] = Field(default_factory=list)
+    order: int = 1
+
+
+class TeamDeveloperUpsertRequest(BaseModel):
+    """Payload to create or update a developer profile and their links."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    initials: Optional[str] = Field(default=None, max_length=4)
+    role: str = Field(default="", max_length=120)
+    email: str = Field(default="", max_length=254)
+    portfolio: str = Field(default="", max_length=500)
+    github: str = Field(default="", max_length=500)
+    linkedin: str = Field(default="", max_length=500)
+    bio: str = Field(default="", max_length=600)
+    extra_links: List[TeamCustomLink] = Field(default_factory=list)
+    order: Optional[int] = None
+
+
+class TeamListResponse(BaseModel):
+    """List of developers shown on the About page."""
+
+    developers: List[TeamDeveloperItem]

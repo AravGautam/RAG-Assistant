@@ -78,9 +78,27 @@ async function parseError(res: Response): Promise<string> {
   return res.statusText || `Request failed (${res.status})`;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function checkBackendHealth(): Promise<HealthResponse | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/health`, { cache: "no-store" });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/health`,
+      { cache: "no-store" },
+      3500
+    );
     if (!res.ok) return null;
     return (await res.json()) as HealthResponse;
   } catch {
@@ -117,10 +135,14 @@ export async function loginUser(payload: {
 }
 
 export async function fetchCurrentUser(token: string): Promise<UserProfile> {
-  const res = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/api/v1/auth/me`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    },
+    6000
+  );
   if (!res.ok) throw new ApiError(await parseError(res), res.status);
   return (await res.json()) as UserProfile;
 }
@@ -140,12 +162,13 @@ export async function listDocuments(
   token: string,
   sessionOnly = false
 ): Promise<DocumentListResponse> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `${API_BASE_URL}/api/v1/documents?session_only=${sessionOnly ? "true" : "false"}`,
     {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
-    }
+    },
+    8000
   );
   if (!res.ok) throw new ApiError(await parseError(res), res.status);
   return (await res.json()) as DocumentListResponse;
@@ -321,4 +344,283 @@ export async function streamRagChat(params: {
       }
     }
   }
+}
+
+// ============================================================================
+// Hidden Admin Console API
+// ============================================================================
+
+export interface AdminLoginResponse {
+  access_token: string;
+  token_type: string;
+  expires_in_minutes: number;
+}
+
+export interface AdminUserItem {
+  user_id: string;
+  tenant_id: string;
+  username: string;
+  email: string;
+  workspace_name: string;
+  is_active: boolean;
+  created_at?: string | null;
+  last_login_at?: string | null;
+  suspended_at?: string | null;
+  document_count: number;
+  chunk_count: number;
+  image_count: number;
+  active_sessions: number;
+}
+
+export interface AdminSessionItem {
+  session_id: string;
+  user_id: string;
+  tenant_id: string;
+  email: string;
+  username: string;
+  active: boolean;
+  ip_address: string;
+  user_agent: string;
+  created_at?: string | null;
+  expires_at?: string | null;
+  logged_out_at?: string | null;
+  revoked_by?: string | null;
+}
+
+export interface TeamCustomLink {
+  label: string;
+  url: string;
+}
+
+export interface TeamDeveloperItem {
+  dev_id: string;
+  name: string;
+  initials: string;
+  role: string;
+  email: string;
+  portfolio: string;
+  github: string;
+  linkedin: string;
+  bio: string;
+  extra_links: TeamCustomLink[];
+  order: number;
+}
+
+export interface TeamDeveloperUpsertPayload {
+  name: string;
+  initials?: string;
+  role: string;
+  email: string;
+  portfolio: string;
+  github: string;
+  linkedin: string;
+  bio: string;
+  extra_links: TeamCustomLink[];
+  order?: number;
+}
+
+export interface AdminOverviewResponse {
+  total_users: number;
+  active_users: number;
+  suspended_users: number;
+  active_sessions: number;
+  total_chunks: number;
+  total_images: number;
+  users: AdminUserItem[];
+  sessions: AdminSessionItem[];
+  team: TeamDeveloperItem[];
+}
+
+export interface AdminCleanEmbeddingsResponse {
+  tenant_id: string;
+  text_chunks_deleted: number;
+  image_embeddings_deleted: number;
+  mongo_docs_deleted: number;
+  files_cleared: boolean;
+  message: string;
+}
+
+export interface AdminDeleteUserResponse {
+  user_id: string;
+  tenant_id: string;
+  sessions_deleted: number;
+  documents_deleted: number;
+  text_chunks_deleted: number;
+  image_embeddings_deleted: number;
+  message: string;
+}
+
+export async function adminLoginWithPin(pin: string): Promise<AdminLoginResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin }),
+  });
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as AdminLoginResponse;
+}
+
+export async function adminFetchOverview(
+  adminToken: string
+): Promise<AdminOverviewResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/overview`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as AdminOverviewResponse;
+}
+
+export async function adminChangePin(
+  adminToken: string,
+  currentPin: string,
+  newPin: string
+): Promise<AdminLoginResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/change-pin`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ current_pin: currentPin, new_pin: newPin }),
+  });
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as AdminLoginResponse;
+}
+
+export async function adminSetUserSuspended(
+  adminToken: string,
+  userId: string,
+  suspended: boolean
+): Promise<{ user_id: string; is_active: boolean; revoked_sessions: number; message: string }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/users/${encodeURIComponent(userId)}/suspend`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ suspended }),
+    }
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return await res.json();
+}
+
+export async function adminDeleteUser(
+  adminToken: string,
+  userId: string
+): Promise<AdminDeleteUserResponse> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/users/${encodeURIComponent(userId)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as AdminDeleteUserResponse;
+}
+
+export async function adminCleanTenantEmbeddings(
+  adminToken: string,
+  tenantId: string,
+  clearFiles = true
+): Promise<AdminCleanEmbeddingsResponse> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/tenants/${encodeURIComponent(tenantId)}/clean-embeddings?clear_files=${clearFiles ? "true" : "false"}`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as AdminCleanEmbeddingsResponse;
+}
+
+export async function adminRevokeSession(
+  adminToken: string,
+  sessionId: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/sessions/${encodeURIComponent(sessionId)}/revoke`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+}
+
+export async function adminClearEndedSessions(
+  adminToken: string
+): Promise<{ status: string; deleted_count: number; message: string }> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/sessions/clear-ended`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return await res.json();
+}
+
+export async function fetchPublicTeam(): Promise<TeamDeveloperItem[]> {
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/api/v1/team`,
+    { cache: "no-store" },
+    5000
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  const data = (await res.json()) as { developers: TeamDeveloperItem[] };
+  return data.developers || [];
+}
+
+export async function adminCreateTeamDeveloper(
+  adminToken: string,
+  payload: TeamDeveloperUpsertPayload
+): Promise<TeamDeveloperItem> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/team`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as TeamDeveloperItem;
+}
+
+export async function adminUpdateTeamDeveloper(
+  adminToken: string,
+  devId: string,
+  payload: TeamDeveloperUpsertPayload
+): Promise<TeamDeveloperItem> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/team/${encodeURIComponent(devId)}`,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
+  return (await res.json()) as TeamDeveloperItem;
+}
+
+export async function adminDeleteTeamDeveloper(
+  adminToken: string,
+  devId: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/team/${encodeURIComponent(devId)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }
+  );
+  if (!res.ok) throw new ApiError(await parseError(res), res.status);
 }

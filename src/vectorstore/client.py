@@ -52,13 +52,12 @@ class ChromaVectorStore(BaseVectorStore):
 
         os.makedirs(self.persist_directory, exist_ok=True)
 
+        self._client = chromadb.PersistentClient(path=self.persist_directory)
         self._vectorstore = Chroma(
+            client=self._client,
             collection_name=self.collection_name,
             embedding_function=self.embedder.langchain_embeddings,
-            persist_directory=self.persist_directory,
         )
-
-        self._client = chromadb.PersistentClient(path=self.persist_directory)
         self._image_col = self._client.get_or_create_collection(
             name=self.image_collection_name,
             metadata={"hnsw:space": "cosine"}
@@ -87,10 +86,11 @@ class ChromaVectorStore(BaseVectorStore):
             self._vectorstore._collection.count()
         except Exception:
             try:
+                self._client = chromadb.PersistentClient(path=self.persist_directory)
                 self._vectorstore = Chroma(
+                    client=self._client,
                     collection_name=self.collection_name,
                     embedding_function=self.embedder.langchain_embeddings,
-                    persist_directory=self.persist_directory,
                 )
             except Exception as e:
                 logger.warning("Could not re-initialize Chroma text collection: %s", str(e))

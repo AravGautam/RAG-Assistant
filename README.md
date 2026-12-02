@@ -85,8 +85,14 @@ Major_Project/
 ### 1. Setup Environment
 Ensure Python 3.10+ is installed:
 ```bash
+# Windows cmds:-
 python3 -m venv venv
 venv\Scripts\activate
+pip install -r requirements.txt
+
+# Mac cmds:-
+python3 -m venv venv
+source venv/bin/activate 
 pip install -r requirements.txt
 ```
 

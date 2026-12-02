@@ -1,12 +1,14 @@
 """
 FastAPI dependency injection providers including JWT + MongoDB tenant authentication.
 """
-from typing import Optional
+from typing import Any, Dict, Optional
 from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from src.auth.admin_service import AdminAuthService, AdminSessionError, get_admin_auth_service
 from src.auth.mongo_store import MongoTenantStore, get_mongo_store
 from src.auth.service import (
+    AccountSuspendedError,
     AuthService,
     AuthenticatedUser,
     DatabaseUnavailableError,
@@ -122,7 +124,45 @@ def get_current_user(
 
     try:
         return auth_service.verify_token(raw_token)
+    except AccountSuspendedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
     except SessionExpiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except DatabaseUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
+def get_admin_auth_service_dep() -> AdminAuthService:
+    """Dependency returning the AdminAuthService."""
+    return get_admin_auth_service()
+
+
+def get_current_admin(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    admin_service: AdminAuthService = Depends(get_admin_auth_service_dep),
+) -> Dict[str, Any]:
+    """Validate Bearer admin JWT before executing privileged admin routes."""
+    raw_token = credentials.credentials if credentials and credentials.credentials else None
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin PIN authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        return admin_service.verify_admin_token(raw_token)
+    except AdminSessionError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),

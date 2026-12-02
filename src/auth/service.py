@@ -36,6 +36,10 @@ class InvalidCredentialsError(AuthError):
     """Raised when login credentials are invalid."""
 
 
+class AccountSuspendedError(AuthError):
+    """Raised when an account has been suspended by an administrator."""
+
+
 class SessionExpiredError(AuthError):
     """Raised when a JWT or MongoDB session is invalid, expired, or logged out."""
 
@@ -75,7 +79,12 @@ class AuthService:
         except Exception as exc:
             raise DatabaseUnavailableError(f"MongoDB configuration error: {exc}") from exc
 
-    def _issue_session_and_token(self, user: Dict[str, Any]) -> Dict[str, Any]:
+    def _issue_session_and_token(
+        self,
+        user: Dict[str, Any],
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Create a MongoDB session document and return token + user payload."""
         store = self._get_store()
         now = datetime.now(timezone.utc)
@@ -87,11 +96,15 @@ class AuthService:
             "user_id": user["user_id"],
             "tenant_id": user["tenant_id"],
             "email": user["email"],
+            "username": user.get("username", ""),
+            "ip_address": (ip_address or "")[:64],
+            "user_agent": (user_agent or "")[:240],
             "active": True,
             "created_at": now,
             "expires_at": expires_at,
         }
         store.create_session(session_doc)
+        store.update_last_login(user["user_id"], now)
 
         claims = {
             "sub": user["user_id"],
@@ -127,6 +140,8 @@ class AuthService:
         email: str,
         password: str,
         workspace_name: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Register a new user with an isolated tenant_id and initial active session."""
         clean_username = (username or "").strip()
@@ -164,14 +179,22 @@ class AuthService:
             store = self._get_store()
             store.create_user(user_doc)
             logger.info("Registered user '%s' under isolated tenant '%s'", clean_email, tenant_id)
-            return self._issue_session_and_token(user_doc)
+            return self._issue_session_and_token(
+                user_doc, ip_address=ip_address, user_agent=user_agent
+            )
         except DuplicateKeyError as exc:
             raise DuplicateUserError("An account with this email already exists.") from exc
         except PyMongoError as exc:
             logger.error("MongoDB error during registration: %s", exc)
             raise DatabaseUnavailableError("Unable to reach authentication database.") from exc
 
-    def login(self, email: str, password: str) -> Dict[str, Any]:
+    def login(
+        self,
+        email: str,
+        password: str,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Authenticate an existing user and open a new tenant-scoped session."""
         clean_email = normalize_email(email)
         if not clean_email or not password:
@@ -184,14 +207,19 @@ class AuthService:
             logger.error("MongoDB error during login: %s", exc)
             raise DatabaseUnavailableError("Unable to reach authentication database.") from exc
 
-        if not user or not user.get("is_active", True):
+        if not user:
             raise InvalidCredentialsError("Invalid email or password.")
 
         if not verify_password(password, user.get("password_hash", "")):
             raise InvalidCredentialsError("Invalid email or password.")
 
+        if not user.get("is_active", True):
+            raise AccountSuspendedError("Your account has been suspended by an administrator.")
+
         try:
-            result = self._issue_session_and_token(user)
+            result = self._issue_session_and_token(
+                user, ip_address=ip_address, user_agent=user_agent
+            )
             logger.info("User '%s' logged in (tenant='%s')", clean_email, user["tenant_id"])
             return result
         except PyMongoError as exc:
@@ -223,12 +251,16 @@ class AuthService:
         try:
             store = self._get_store()
             session = store.get_active_session(session_id)
+            user = store.get_user_by_id(user_id) if session else None
         except PyMongoError as exc:
             logger.error("MongoDB error verifying session: %s", exc)
             raise DatabaseUnavailableError("Unable to verify session.") from exc
 
         if not session or session.get("user_id") != user_id or session.get("tenant_id") != tenant_id:
             raise SessionExpiredError("Session is no longer active. Please sign in again.")
+
+        if not user or not user.get("is_active", True):
+            raise AccountSuspendedError("Your account has been suspended or removed.")
 
         return AuthenticatedUser(
             user_id=user_id,
