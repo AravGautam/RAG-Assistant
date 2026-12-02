@@ -19,10 +19,12 @@ from src.config.settings import Settings, get_settings
 from src.embeddings.embedder import Embedder
 from src.generation.llm import GeminiLLM
 from src.pipeline.rag_pipeline import RAGPipeline
+from src.vectorstore.base import BaseVectorStore
 from src.vectorstore.client import ChromaVectorStore
+from src.vectorstore.qdrant_client import QdrantVectorStore
 
 # Module-level singletons
-_VECTOR_STORE: Optional[ChromaVectorStore] = None
+_VECTOR_STORE: Optional[BaseVectorStore] = None
 _PIPELINE: Optional[RAGPipeline] = None
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -34,25 +36,45 @@ def get_app_settings() -> Settings:
 
 
 def get_embedder(settings: Settings = Depends(get_app_settings)) -> Embedder:
-    """Dependency returning the shared Hugging Face Embedder instance."""
+    """Dependency returning the shared Embedder instance (Gemini API or local Hugging Face)."""
+    use_qdrant = (settings.vector_store_backend or "auto").strip().lower() == "qdrant" or bool(
+        (settings.qdrant_url or "").strip()
+    )
     return Embedder.get_instance(
         model_name=settings.embedding_model_name,
         device=settings.embedding_device,
+        provider=settings.embedding_provider,
+        api_key=settings.google_api_key,
+        gemini_model=settings.gemini_embedding_model,
+        gemini_dimension=settings.gemini_embedding_dimension,
+        prefer_gemini=use_qdrant,
     )
 
 
 def get_vector_store(
     settings: Settings = Depends(get_app_settings),
     embedder: Embedder = Depends(get_embedder),
-) -> ChromaVectorStore:
-    """Dependency returning the shared ChromaVectorStore instance."""
+) -> BaseVectorStore:
+    """Dependency returning the active vector store (Qdrant Cloud or local ChromaDB)."""
     global _VECTOR_STORE
     if _VECTOR_STORE is None:
-        _VECTOR_STORE = ChromaVectorStore(
-            persist_directory=settings.chroma_persist_directory,
-            collection_name=settings.chroma_collection_name,
-            embedder=embedder,
+        backend = (settings.vector_store_backend or "auto").strip().lower()
+        use_qdrant = backend == "qdrant" or (
+            backend == "auto" and bool((settings.qdrant_url or "").strip())
         )
+        if use_qdrant:
+            _VECTOR_STORE = QdrantVectorStore(
+                url=settings.qdrant_url,
+                api_key=settings.qdrant_api_key,
+                collection_name=settings.qdrant_collection_name,
+                embedder=embedder,
+            )
+        else:
+            _VECTOR_STORE = ChromaVectorStore(
+                persist_directory=settings.chroma_persist_directory,
+                collection_name=settings.chroma_collection_name,
+                embedder=embedder,
+            )
     return _VECTOR_STORE
 
 
@@ -70,7 +92,7 @@ def get_llm(settings: Settings = Depends(get_app_settings)) -> Optional[GeminiLL
 
 def get_pipeline(
     settings: Settings = Depends(get_app_settings),
-    vector_store: ChromaVectorStore = Depends(get_vector_store),
+    vector_store: BaseVectorStore = Depends(get_vector_store),
     llm: Optional[GeminiLLM] = Depends(get_llm),
 ) -> RAGPipeline:
     """Dependency returning the unified RAGPipeline instance."""
