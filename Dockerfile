@@ -1,24 +1,35 @@
 FROM python:3.11-slim
 
-WORKDIR /app
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PORT=8000
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Non-root UID 1000 user required by Hugging Face Spaces
+RUN useradd -m -u 1000 user
 
-COPY src ./src
+ENV HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=7860 \
+    HF_HOME=/home/user/.cache/huggingface \
+    SENTENCE_TRANSFORMERS_HOME=/home/user/.cache/torch
 
-RUN mkdir -p data/chroma_db data/raw data/extracted_images
+WORKDIR /home/user/app
 
-EXPOSE 8000
+COPY --chown=user:user requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
 
-CMD ["sh", "-c", "uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+COPY --chown=user:user src ./src
+
+RUN mkdir -p data/chroma_db data/raw data/extracted_images /home/user/.cache/huggingface /home/user/.cache/torch && \
+    chown -R user:user /home/user/app /home/user/.cache
+
+USER user
+
+EXPOSE 7860
+
+CMD ["sh", "-c", "uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
