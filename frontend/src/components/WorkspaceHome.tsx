@@ -11,6 +11,7 @@ import {
   Layers,
   Bookmark,
 } from "lucide-react";
+import BackgroundSnake from "@/components/BackgroundSnake";
 
 interface WorkspaceHomeProps {
   username: string;
@@ -22,8 +23,9 @@ export default function WorkspaceHome({
   onOpenUpload,
 }: WorkspaceHomeProps) {
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex min-h-full max-w-6xl items-center px-4 py-10 sm:px-8">
+    <div className="relative h-full overflow-y-auto">
+      <BackgroundSnake />
+      <div className="relative z-10 mx-auto flex min-h-full max-w-6xl items-center px-4 py-10 sm:px-8">
         <div className="grid w-full items-center gap-12 lg:grid-cols-12">
           {/* Left Column: Open Editorial Hero */}
           <div className="lg:col-span-6">
@@ -101,7 +103,7 @@ export default function WorkspaceHome({
 
           {/* Right Column: Live Dual-Pane Workspace Preview */}
           <div className="lg:col-span-6">
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/80">
+            <div className="rounded-2xl border border-slate-200/90 bg-white/85 p-4 shadow-sm backdrop-blur-md dark:border-zinc-800/90 dark:bg-zinc-900/80">
               {/* Mock window header */}
               <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-zinc-800">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-zinc-300">
@@ -117,7 +119,7 @@ export default function WorkspaceHome({
               {/* Split mockup */}
               <div className="mt-3.5 grid gap-3 sm:grid-cols-12">
                 {/* Mini Document Pane */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-zinc-800 dark:bg-zinc-950 sm:col-span-5">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 dark:border-zinc-800 dark:bg-zinc-950/90 sm:col-span-5">
                   <div className="flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-zinc-500">
                     <span>report.pdf</span>
                     <span>Page 3</span>
@@ -140,7 +142,7 @@ export default function WorkspaceHome({
                 </div>
 
                 {/* Mini Chat Pane */}
-                <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-zinc-800 dark:bg-zinc-950 sm:col-span-7">
+                <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/90 p-3 dark:border-zinc-800 dark:bg-zinc-950/90 sm:col-span-7">
                   <div className="space-y-2.5">
                     <div className="ml-auto w-4/5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] text-white dark:bg-zinc-100 dark:text-zinc-950">
                       Summarize the system architecture on page 3.

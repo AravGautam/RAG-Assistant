@@ -10,6 +10,7 @@ import bcrypt
 import jwt
 
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+ADMIN_PIN_REGEX = re.compile(r"^[A-Za-z0-9]{4}$")
 
 
 def normalize_email(email: str) -> str:
@@ -74,3 +75,13 @@ def sanitize_filename(filename: str) -> str:
     if not base or base in {".", ".."}:
         raise ValueError("Invalid filename.")
     return base
+
+
+def validate_admin_pin(pin: str) -> str:
+    """Validate that an admin PIN is exactly 4 alphanumeric characters."""
+    cleaned = (pin or "").strip()
+    if not ADMIN_PIN_REGEX.match(cleaned):
+        raise ValueError(
+            "Admin PIN must be exactly 4 alphanumeric characters (letters A-Z, a-z, and digits 0-9)."
+        )
+    return cleaned

@@ -51,6 +51,13 @@ class HybridRetriever:
         self.score_threshold = score_threshold
         self._bm25_by_tenant: Dict[str, Tuple[int, BM25Retriever]] = {}
 
+    def invalidate_bm25(self, tenant_id: Optional[str] = None) -> None:
+        """Drop cached in-memory BM25 index for a tenant (or all tenants if None)."""
+        if tenant_id is None:
+            self._bm25_by_tenant.clear()
+        else:
+            self._bm25_by_tenant.pop(tenant_id, None)
+
     def _get_bm25_for_tenant(self, tenant_id: Optional[str] = None) -> BM25Retriever:
         """Ensure a tenant-isolated BM25 index reflects only that tenant's documents."""
         scope_key = tenant_id or "__global__"

@@ -69,7 +69,7 @@ export default function HomePage() {
           return res.documents[0] ?? null;
         });
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           localStorage.removeItem(TOKEN_STORAGE_KEY);
           setToken(null);
           setUser(null);
@@ -83,27 +83,33 @@ export default function HomePage() {
   useEffect(() => {
     let mounted = true;
     async function init() {
-      const health = await checkBackendHealth();
-      if (!mounted) return;
-      setBackendOnline(Boolean(health));
+      try {
+        // Fire health check without blocking auth screen if no token is saved
+        checkBackendHealth().then((health) => {
+          if (mounted) setBackendOnline(Boolean(health));
+        });
 
-      const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-      if (savedToken) {
-        try {
-          const profile = await fetchCurrentUser(savedToken);
-          if (!mounted) return;
-          setToken(savedToken);
-          setUser(profile);
-          const docsRes = await listDocuments(savedToken, false);
-          if (!mounted) return;
-          setDocuments(docsRes.documents);
-          setTotalChunks(docsRes.total_chunks);
-          setSelectedDoc(docsRes.documents[0] ?? null);
-        } catch {
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
+        const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (savedToken) {
+          try {
+            const profile = await fetchCurrentUser(savedToken);
+            if (!mounted) return;
+            setToken(savedToken);
+            setUser(profile);
+            const docsRes = await listDocuments(savedToken, false);
+            if (!mounted) return;
+            setDocuments(docsRes.documents);
+            setTotalChunks(docsRes.total_chunks);
+            setSelectedDoc(docsRes.documents[0] ?? null);
+          } catch (err) {
+            if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+              localStorage.removeItem(TOKEN_STORAGE_KEY);
+            }
+          }
         }
+      } finally {
+        if (mounted) setBootstrapping(false);
       }
-      if (mounted) setBootstrapping(false);
     }
     init();
     return () => {
@@ -236,7 +242,7 @@ export default function HomePage() {
         )
       );
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         await handleLogout();
         return;
       }

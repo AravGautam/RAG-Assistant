@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse
 
 from src.config.settings import Settings, get_settings
 from src.config.logging_config import setup_logging
-from src.api.schemas import HealthResponse
-from src.api.routes import auth_router, chat_router, documents_router
+from src.api.schemas import HealthResponse, TeamDeveloperItem, TeamListResponse
+from src.api.routes import admin_router, auth_router, chat_router, documents_router
 from src.api.dependencies import get_pipeline
-from src.auth.mongo_store import get_mongo_store
+from src.auth.mongo_store import DEFAULT_TEAM_DEVELOPERS, get_mongo_store
 from src.pipeline.rag_pipeline import RAGPipeline
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(documents_router, prefix="/api/v1")
     app.include_router(chat_router, prefix="/api/v1")
+    app.include_router(admin_router, prefix="/api/v1", include_in_schema=False)
 
     @app.get(
         "/health",
@@ -105,6 +106,20 @@ def create_app() -> FastAPI:
             distinct_documents=len(pipeline.list_documents()),
             mongo_connected=mongo_ok,
         )
+
+    @app.get(
+        "/api/v1/team",
+        response_model=TeamListResponse,
+        tags=["System"],
+        summary="List About page developers",
+    )
+    async def get_public_team() -> TeamListResponse:
+        """Return active developer profiles for the public About page."""
+        try:
+            devs = get_mongo_store().list_team_developers()
+        except Exception:
+            devs = DEFAULT_TEAM_DEVELOPERS
+        return TeamListResponse(developers=[TeamDeveloperItem(**d) for d in devs])
 
     @app.get(
         "/",
