@@ -1,13 +1,3 @@
----
-title: Modular Production RAG Application
-emoji: 📚
-colorFrom: zinc
-colorTo: green
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # 🚀 Modular Production RAG Application
 
 A complete, production-grade **Retrieval-Augmented Generation (RAG)** application built in Python using **FastAPI**, **Streamlit**, **Pydantic v2 (`pydantic-settings`)**, **ChromaDB**, **Hugging Face Sentence Transformers (Local & Free)**, and **Google Gemini LLM**.

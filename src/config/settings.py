@@ -30,11 +30,20 @@ class Settings(BaseSettings):
     gemini_temperature: float = 0.2
     gemini_max_output_tokens: Optional[int] = 2048
 
-    # Free Local Hugging Face Embeddings
+    # Embeddings Configuration ("auto" -> Gemini when Qdrant or no local HF, else Hugging Face)
+    embedding_provider: str = "auto"  # "auto", "gemini", or "huggingface"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    gemini_embedding_dimension: int = 768
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_device: str = "cpu"
 
-    # ChromaDB Vector Store
+    # Vector Store Backend ("auto" -> Qdrant if QDRANT_URL is set, else ChromaDB)
+    vector_store_backend: str = "auto"  # "auto", "qdrant", or "chroma"
+    qdrant_url: str = ""
+    qdrant_api_key: str = ""
+    qdrant_collection_name: str = "rag_documents"
+
+    # ChromaDB Vector Store (local fallback)
     chroma_persist_directory: str = "data/chroma_db"
     chroma_collection_name: str = "rag_documents"
 

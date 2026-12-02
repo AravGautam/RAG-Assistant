@@ -9,7 +9,6 @@ from src.ingestion.loaders import DocumentLoader
 from src.ingestion.cleaners import clean_documents
 from src.ingestion.chunkers import DocumentChunker
 from src.vectorstore.base import BaseVectorStore
-from src.vectorstore.client import ChromaVectorStore
 from src.retrieval.query_transform import QueryTransformer
 from src.retrieval.retriever import VectorRetriever
 from src.retrieval.reranker import Reranker
@@ -34,7 +33,12 @@ class RAGPipeline:
         top_k: int = 4,
         similarity_threshold: float = 0.0,
     ) -> None:
-        self.vector_store = vector_store or ChromaVectorStore()
+        if vector_store is None:
+            from src.vectorstore.client import ChromaVectorStore
+
+            self.vector_store: BaseVectorStore = ChromaVectorStore()
+        else:
+            self.vector_store = vector_store
         self.llm = llm
         self.chunker = DocumentChunker(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         self.retriever = VectorRetriever(

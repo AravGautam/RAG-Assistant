@@ -4,9 +4,7 @@ ChromaDB persistent vector store implementation.
 import os
 import logging
 from typing import List, Tuple, Dict, Any, Optional, Set
-import chromadb
 from langchain_core.documents import Document
-from langchain_community.vectorstores import Chroma
 
 from src.vectorstore.base import BaseVectorStore
 from src.embeddings.embedder import Embedder
@@ -52,6 +50,9 @@ class ChromaVectorStore(BaseVectorStore):
 
         os.makedirs(self.persist_directory, exist_ok=True)
 
+        import chromadb
+        from langchain_community.vectorstores import Chroma
+
         self._client = chromadb.PersistentClient(path=self.persist_directory)
         self._vectorstore = Chroma(
             client=self._client,
@@ -73,7 +74,7 @@ class ChromaVectorStore(BaseVectorStore):
         )
 
     @property
-    def raw_vectorstore(self) -> Chroma:
+    def raw_vectorstore(self) -> Any:
         """
         Expose underlying LangChain Chroma instance.
         """
@@ -86,6 +87,9 @@ class ChromaVectorStore(BaseVectorStore):
             self._vectorstore._collection.count()
         except Exception:
             try:
+                import chromadb
+                from langchain_community.vectorstores import Chroma
+
                 self._client = chromadb.PersistentClient(path=self.persist_directory)
                 self._vectorstore = Chroma(
                     client=self._client,
@@ -99,6 +103,8 @@ class ChromaVectorStore(BaseVectorStore):
             self._image_col.count()
         except Exception:
             try:
+                import chromadb
+
                 self._client = chromadb.PersistentClient(path=self.persist_directory)
                 self._image_col = self._client.get_or_create_collection(
                     name=self.image_collection_name,
